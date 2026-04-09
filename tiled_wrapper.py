@@ -11,7 +11,7 @@ import matplotlib.pyplot as plt
 import matplotlib.patches as patches
 
 
-DEBUG_SAVE = False   # toggle off when done
+DEBUG_SAVE = False
 DEBUG_DIR = "debug_tiles"
 os.makedirs(DEBUG_DIR, exist_ok=True)
 

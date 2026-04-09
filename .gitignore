@@ -25,7 +25,7 @@
 !cfg/yolov3*.cfg
 
 runs/train/*
-.github/workflows/
+.github/workflows/*
 
 storage.googleapis.com
 runs/*

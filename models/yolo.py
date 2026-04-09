@@ -12,6 +12,8 @@ import platform
 import sys
 from copy import deepcopy
 from pathlib import Path
+import numpy as np
+import torch
 
 FILE = Path(__file__).resolve()
 ROOT = FILE.parents[1]  # YOLOv3 root directory
@@ -194,7 +196,7 @@ class BaseModel(nn.Module):
 class DetectionModel(BaseModel):
     """YOLOv3 detection model class for initializing and processing detection models with configurable parameters."""
 
-    def __init__(self, cfg="yolov5s.yaml", ch=3, nc=None, anchors=None):  # model, input channels, number of classes
+    def __init__(self, cfg="yolov5s.yaml", ch=3, nc=None, anchors=None, scale_factor = 1.0):  # model, input channels, number of classes
         """Initializes YOLOv3 detection model with configurable YAML, input channels, classes, and anchors."""
         super().__init__()
         if isinstance(cfg, dict):
@@ -217,9 +219,17 @@ class DetectionModel(BaseModel):
         self.model, self.save = parse_model(deepcopy(self.yaml), ch=[ch])  # model, savelist
         self.names = [str(i) for i in range(self.yaml["nc"])]  # default names
         self.inplace = self.yaml.get("inplace", True)
+        self.scale_factor = scale_factor
 
         # Build strides, anchors
         m = self.model[-1]  # Detect()
+        #print(f"scale_factor: {scale_factor}")
+        #print(f"m.anchors: {m.anchors}")
+        m.anchors *= np.sqrt(self.scale_factor)
+        #print(f"m.anchors: {m.anchors}")
+        #torch.clamp(m.anchors, max=640)
+        #print(f"m.anchors: {m.anchors}")
+        #print(crash_here)
         if isinstance(m, (Detect, Segment)):
             s = 256  # 2x min stride
             m.inplace = self.inplace

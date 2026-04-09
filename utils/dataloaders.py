@@ -25,6 +25,10 @@ import yaml
 from PIL import ExifTags, Image, ImageOps
 from torch.utils.data import DataLoader, Dataset, dataloader, distributed
 from tqdm import tqdm
+from tiled_wrapper import (
+    TiledDatasetWrapper,
+    tiled_collate_fn,
+)
 
 from utils.augmentations import (
     Albumentations,
@@ -180,6 +184,44 @@ def create_dataloader(
         worker_init_fn=seed_worker,
         generator=generator,
     ), dataset
+
+"""
+def tiled_collate_fn(batch):
+    imgs, labels, paths, shapes = [], [], [], []
+    for i, (img, lb, path, shape) in enumerate(batch):
+        imgs.append(img)
+        if len(lb):
+            lb = lb.clone()
+            lb[:, 0] = i  # set image index in batch
+        labels.append(lb)
+        paths.append(path)
+        shapes.append(shape)
+    imgs = torch.stack(imgs, 0)
+    if len(labels):
+        labels = torch.cat(labels, 0)
+    else:
+        labels = torch.zeros((0, 6), dtype=torch.float32)
+    return imgs, labels, paths, shapes
+"""
+
+def create_tiled_dataloader(path, imgsz, batch_size, augment=False,
+                            tile_size=None, min_overlap=0.2, scale_factor=1.0, mode='train',
+                            hyp=None):
+    dataset = LoadImagesAndLabels(path, imgsz, augment=augment)
+
+    if tile_size is not None:
+        dataset = TiledDatasetWrapper(dataset, tile_size=tile_size, scale_factor=scale_factor,
+                                      min_overlap=min_overlap, mode=mode, hyp=hyp)
+
+    #collate = tiled_collate_fn if mode == 'train' else LoadImagesAndLabels.collate_fn
+
+    dataloader = DataLoader(dataset,
+                            batch_size=batch_size,
+                            shuffle=(mode=='train'),
+                            num_workers=4,
+                            pin_memory=True,
+                            collate_fn=tiled_collate_fn)
+    return dataloader, dataset
 
 
 class InfiniteDataLoader(dataloader.DataLoader):
@@ -740,13 +782,24 @@ class LoadImagesAndLabels(Dataset):
             img, (h0, w0), (h, w) = self.load_image(index)
 
             # Letterbox
-            shape = self.batch_shapes[self.batch[index]] if self.rect else self.img_size  # final letterboxed shape
-            img, ratio, pad = letterbox(img, shape, auto=False, scaleup=self.augment)
-            shapes = (h0, w0), ((h / h0, w / w0), pad)  # for COCO mAP rescaling
+            #shape = self.batch_shapes[self.batch[index]] if self.rect else self.img_size  # final letterboxed shape
+            #img, ratio, pad = letterbox(img, shape, auto=False, scaleup=self.augment)
+            #print(f"h: {h0}, w: {w0}")
+            #print(f"h: {h}, w: {w}")
+            #print(f"shape: {shape}, ratio: {ratio}, pad: {pad}")
+            #shapes = (h0, w0), ((h / h0, w / w0), pad)  # for COCO mAP rescaling
+            # Shapes with no pad. I remove letterboxing.
+            shapes = (h0, w0), ((h / h0, w / w0), (0, 0))
 
             labels = self.labels[index].copy()
+            #print(f"labels: {labels}")
             if labels.size:  # normalized xywh to pixel xyxy format
-                labels[:, 1:] = xywhn2xyxy(labels[:, 1:], ratio[0] * w, ratio[1] * h, padw=pad[0], padh=pad[1])
+                #labels[:, 1:] = xywhn2xyxy(labels[:, 1:], ratio[0] * w, ratio[1] * h, padw=pad[0], padh=pad[1])
+                # This need to be replaced with source image dimensions.
+                #labels[:, 1:] = xywhn2xyxy(labels[:, 1:], 1280, 1280)
+                labels[:, 1:] = xywhn2xyxy(labels[:, 1:], w0, h0)
+
+            #print(f"labels: {labels}")
 
             if self.augment:
                 img, labels = random_perspective(
@@ -811,10 +864,17 @@ class LoadImagesAndLabels(Dataset):
                 im = cv2.imread(f)  # BGR
                 assert im is not None, f"Image Not Found {f}"
             h0, w0 = im.shape[:2]  # orig hw
+            # For my case I dont care is image is stretched. I want to just resize to source dimensions.
+            # Original resizing:
+            """
             r = self.img_size / max(h0, w0)  # ratio
             if r != 1:  # if sizes are not equal
                 interp = cv2.INTER_LINEAR if (self.augment or r > 1) else cv2.INTER_AREA
                 im = cv2.resize(im, (math.ceil(w0 * r), math.ceil(h0 * r)), interpolation=interp)
+            """
+            #im = cv2.resize(im, (1280, 1280))
+            # MOVING RESIZING TO WRAPPER, HERE IMAGE IS ONLY LOADED.
+
             return im, (h0, w0), im.shape[:2]  # im, hw_original, hw_resized
         return self.ims[i], self.im_hw0[i], self.im_hw[i]  # im, hw_original, hw_resized
 

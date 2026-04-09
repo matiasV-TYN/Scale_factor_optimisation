@@ -52,7 +52,10 @@ from models.yolo import Model
 from utils.autoanchor import check_anchors
 from utils.autobatch import check_train_batch_size
 from utils.callbacks import Callbacks
-from utils.dataloaders import create_dataloader
+from utils.dataloaders import (
+    create_dataloader,
+    create_tiled_dataloader,
+    )
 from utils.downloads import attempt_download, is_url
 from utils.general import (
     LOGGER,
@@ -213,14 +216,14 @@ def train(hyp, opt, device, callbacks):  # hyp is path/to/hyp.yaml or hyp dictio
         with torch_distributed_zero_first(LOCAL_RANK):
             weights = attempt_download(weights)  # download if not found locally
         ckpt = torch_load(weights, map_location="cpu")  # load checkpoint to CPU to avoid CUDA memory leak
-        model = Model(cfg or ckpt["model"].yaml, ch=3, nc=nc, anchors=hyp.get("anchors")).to(device)  # create
+        model = Model(cfg or ckpt["model"].yaml, ch=3, nc=nc, anchors=hyp.get("anchors"), scale_factor=opt.scale_factor).to(device)  # create
         exclude = ["anchor"] if (cfg or hyp.get("anchors")) and not resume else []  # exclude keys
         csd = ckpt["model"].float().state_dict()  # checkpoint state_dict as FP32
         csd = intersect_dicts(csd, model.state_dict(), exclude=exclude)  # intersect
         model.load_state_dict(csd, strict=False)  # load
         LOGGER.info(f"Transferred {len(csd)}/{len(model.state_dict())} items from {weights}")  # report
     else:
-        model = Model(cfg, ch=3, nc=nc, anchors=hyp.get("anchors")).to(device)  # create
+        model = Model(cfg, ch=3, nc=nc, anchors=hyp.get("anchors"), scale_factor=opt.scale_factor).to(device)  # create
     amp = check_amp(model)  # check AMP
 
     # Freeze
@@ -282,6 +285,7 @@ def train(hyp, opt, device, callbacks):  # hyp is path/to/hyp.yaml or hyp dictio
         LOGGER.info("Using SyncBatchNorm()")
 
     # Trainloader
+    """
     train_loader, dataset = create_dataloader(
         train_path,
         imgsz,
@@ -300,12 +304,26 @@ def train(hyp, opt, device, callbacks):  # hyp is path/to/hyp.yaml or hyp dictio
         shuffle=True,
         seed=opt.seed,
     )
+    """
+    train_loader, dataset = create_tiled_dataloader(
+    train_path,
+    imgsz,
+    batch_size // WORLD_SIZE,
+    augment=False,
+    tile_size=opt.tile_size if opt.use_tiling else None,
+    min_overlap=opt.min_overlap,
+    scale_factor=opt.scale_factor,
+    mode='train',
+    hyp=opt.hyp,
+    )
+
     labels = np.concatenate(dataset.labels, 0)
     mlc = int(labels[:, 0].max())  # max label class
     assert mlc < nc, f"Label class {mlc} exceeds nc={nc} in {data}. Possible class labels are 0-{nc - 1}"
 
     # Process 0
     if RANK in {-1, 0}:
+        """
         val_loader = create_dataloader(
             val_path,
             imgsz,
@@ -320,6 +338,18 @@ def train(hyp, opt, device, callbacks):  # hyp is path/to/hyp.yaml or hyp dictio
             pad=0.5,
             prefix=colorstr("val: "),
         )[0]
+        """
+        val_loader, val_dataset = create_tiled_dataloader(
+        val_path,
+        imgsz,
+        batch_size // WORLD_SIZE,
+        augment=False,
+        tile_size=opt.tile_size if opt.use_tiling else None,
+        min_overlap=opt.min_overlap,
+        scale_factor=opt.scale_factor,
+        mode='val',
+        hyp=opt.hyp,
+        )
 
         if not resume:
             if not opt.noautoanchor:
@@ -453,10 +483,10 @@ def train(hyp, opt, device, callbacks):  # hyp is path/to/hyp.yaml or hyp dictio
             callbacks.run("on_train_epoch_end", epoch=epoch)
             ema.update_attr(model, include=["yaml", "nc", "hyp", "names", "stride", "class_weights"])
             final_epoch = (epoch + 1 == epochs) or stopper.possible_stop
-            if not noval or final_epoch:  # Calculate mAP
+            if (final_epoch or (epoch > 0 and epoch % 5 == 0)): #(not noval or final_epoch):  # Calculate mAP
                 results, maps, _ = validate.run(
                     data_dict,
-                    batch_size=batch_size // WORLD_SIZE * 2,
+                    batch_size=batch_size,
                     imgsz=imgsz,
                     half=amp,
                     model=ema.ema,
@@ -694,7 +724,8 @@ def main(opt, callbacks=Callbacks()):
 
     # Train
     if not opt.evolve:
-        train(opt.hyp, opt, device, callbacks)
+        results = train(opt.hyp, opt, device, callbacks)
+        return results
 
     # Evolve hyperparameters (optional)
     else:
@@ -864,8 +895,9 @@ def run(**kwargs):
     opt = parse_opt(True)
     for k, v in kwargs.items():
         setattr(opt, k, v)
-    main(opt)
-    return opt
+    res = main(opt)
+    #return opt
+    return res
 
 
 if __name__ == "__main__":

@@ -59,6 +59,7 @@ from utils.general import (
 from utils.metrics import ConfusionMatrix, ap_per_class, box_iou
 from utils.plots import output_to_target, plot_images, plot_val_study
 from utils.torch_utils import select_device, smart_inference_mode
+from utils.tile_merger import merge_tile_predictions
 
 
 def save_one_txt(predn, save_conf, shape, file):
@@ -346,6 +347,7 @@ def run(
     jdict, stats, ap, ap_class = [], [], [], []
     callbacks.run("on_val_start")
     pbar = tqdm(dataloader, desc=s, bar_format=TQDM_BAR_FORMAT)  # progress bar
+    """
     for batch_i, (im, targets, paths, shapes) in enumerate(pbar):
         callbacks.run("on_val_batch_start")
         with dt[0]:
@@ -416,6 +418,138 @@ def run(
             plot_images(im, output_to_target(preds), paths, save_dir / f"val_batch{batch_i}_pred.jpg", names)  # pred
 
         callbacks.run("on_val_batch_end", batch_i, im, targets, paths, shapes, preds)
+
+    """
+    for batch_i, (all_tiles, all_labels, all_coords, tile_image_idx, tile_source_size, per_image_extras) in enumerate(pbar):
+        callbacks.run("on_val_batch_start")
+
+        #print(f"len(tile_image_idx): {len(tile_image_idx)}")
+        #print(f"len(tile_source_size): {len(tile_source_size)}")
+        #print(f"len(per_image_extras): {len(per_image_extras)}")
+
+        # Preprocess tiles
+        with dt[0]:
+            if cuda:
+                all_tiles = all_tiles.to(device, non_blocking=True)
+            all_tiles = all_tiles.half() if half else all_tiles.float()
+            all_tiles /= 255.0
+            ntile, _, th, tw = all_tiles.shape
+
+        # Inference (all tiles as a single batch)
+        with dt[1]:
+            preds = model(all_tiles, augment=augment)
+
+        # NMS per tile
+        with dt[2]:
+            preds = non_max_suppression(
+                preds, conf_thres, iou_thres, labels=[], multi_label=True, agnostic=single_cls, max_det=max_det
+            )
+
+        # Merge tile detections back to original image coordinates
+        merged = merge_tile_predictions(preds, all_coords, tile_image_idx, conf_thres=conf_thres, iou_thres=iou_thres, device=device)
+        # merged: dict mapping img_idx_in_batch -> tensor([x1,y1,x2,y2,conf,cls], ...)
+
+        # Build GT per original image (to reuse existing metrics code)
+        # per_image_extras: [(path, shapes, orig_index), ...] len == batch_size
+        batch_size_images = len(per_image_extras)
+        gt_per_image = [None] * batch_size_images
+        for i, (path, shapes, orig_index) in enumerate(per_image_extras):
+            # fetch ground-truth from underlying dataset using orig_index
+            # underlying dataset: dataloader.dataset.dataset   (TiledDatasetWrapper.dataset)
+            try:
+                gt = dataloader.dataset.dataset.labels[orig_index]  # numpy or tensor [N,5] [cls,xc,yc,w,h] normalized or absolute
+            except Exception:
+                # fallback: empty
+                gt = torch.zeros((0,5))
+            # Convert gt to same format expected later: targets with image index + class + xywh normalized
+            # The original validation multiplies targets[:,2:] *= (width,height,width,height)
+            # We need targets in form [img_idx_in_batch, class, x, y, w, h] with x,y,w,h normalized relative to original image size
+            # fetch original shape from shapes if available
+            if shapes is not None:
+                # shapes is likely (orig_h, orig_w) or ([..], gain/pad info). Try to get width,height
+                try:
+                    orig_h, orig_w = int(shapes[0]), int(shapes[1])
+                except Exception:
+                    # fallback: use tile size as approximate (not ideal)
+                    orig_h, orig_w = th, tw
+            else:
+                orig_h, orig_w = th, tw
+
+            if isinstance(gt, torch.Tensor):
+                gt_np = gt.clone().cpu().numpy()
+            else:
+                gt_np = gt.copy() if hasattr(gt, "copy") else gt
+
+            if gt_np.size == 0:
+                gt_per_image[i] = torch.zeros((0,6), device=device)
+                continue
+
+            # GT assumed in center absolute coordinates.
+            # normalized cx,cy,w,h -> scale to pixels
+            xc = gt_np[:,1] * orig_w
+            yc = gt_np[:,2] * orig_h
+            wbox = gt_np[:,3] * orig_w
+            hbox = gt_np[:,4] * orig_h
+
+            # build targets tensor (image_index_in_batch, class, cx,cy,w,h) as float tensor
+            tgt = torch.zeros((len(gt_np), 6), device=device)
+            tgt[:,0] = i  # image index in this batch
+            tgt[:,1] = torch.from_numpy(gt_np[:,0]).to(device)  # class
+            tgt[:,2] = torch.from_numpy(xc).to(device)
+            tgt[:,3] = torch.from_numpy(yc).to(device)
+            tgt[:,4] = torch.from_numpy(wbox).to(device)
+            tgt[:,5] = torch.from_numpy(hbox).to(device)
+            gt_per_image[i] = tgt
+
+        # Transform tile gt for pixel relative to tile to pixel relative to source image.
+        #print(f"len(gt_per_image): {len(gt_per_image)}")
+        #print(f"len(tile_source_size): {len(tile_source_size)}")
+        for idx in range(len(gt_per_image)):
+            #print(f"tile_source_size: {tile_source_size}")
+            #print(gt_per_image[idx])
+            gt_per_image[idx][:, 2:] /= imgsz
+            gt_per_image[idx][:, 2:] *= tile_source_size[idx]
+            #print(gt_per_image[idx])
+            #print(crash)
+
+        #i = 0
+        #print("GT:", gt_per_image[i])
+        #print("Merged:", merged[i])
+        #print(crash_here)
+
+        # Now we have merged preds for each image (merged[i]) and GT in gt_per_image[i]
+        # Plug into the original per-image metrics code (adapted to use merged preds)
+        for si in range(batch_size_images):
+            pred = merged.get(si, torch.zeros((0,6), device=device))
+            labels = gt_per_image[si]  # shape (n,6) [img_idx, class, cx,cy,w,h] in pixels
+            nl = 0 if labels is None else labels.shape[0]
+            npr = 0 if pred is None else pred.shape[0]
+            correct = torch.zeros(npr, niou, dtype=torch.bool, device=device)
+            seen += 1
+
+            if npr == 0:
+                if nl:
+                    stats.append((correct, *torch.zeros((2, 0), device=device), labels[:, 1].to(device)))
+                    if plots:
+                        confusion_matrix.process_batch(detections=None, labels=labels[:, 1].to(device))
+                continue
+
+            if single_cls:
+                pred[:, 5] = 0
+            predn = pred.clone()
+            # scale_boxes: convert model tile-space preds to native image space, but our preds are already in original-image pixels
+            # The original code calls scale_boxes(im[si].shape[1:], predn[:, :4], shape, shapes[si][1])
+            # We assume predn is already in native image pixels; if needed adapt scale_boxes accordingly.
+            # Evaluate
+            if nl:
+                # need to convert labels to xyxy for process_batch: xywh2xyxy(labels[:,1:5])
+                tbox = xywh2xyxy(labels[:, 2:6])  # labels[:,2:6] is cx,cy,w,h in pixels
+                labels_native = torch.cat((labels[:, 1:2], tbox), 1)  # (class, x1,y1,x2,y2)
+                # process_batch expects labelsn = (cls, x1,y1,x2,y2) or (class + xyxy) with no image index
+                correct = process_batch(predn, labels_native, iouv)
+                if plots:
+                    confusion_matrix.process_batch(predn, labels_native)
+            stats.append((correct, pred[:, 4], pred[:, 5], labels[:, 1].to(device)))
 
     # Compute metrics
     stats = [torch.cat(x, 0).cpu().numpy() for x in zip(*stats)]  # to numpy

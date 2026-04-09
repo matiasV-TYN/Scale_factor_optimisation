@@ -20,8 +20,11 @@
 *.data
 *.json
 *.cfg
+*.Identifier
 !setup.cfg
 !cfg/yolov3*.cfg
+
+runs/train/*
 
 storage.googleapis.com
 runs/*

@@ -2,28 +2,44 @@ import optuna
 from optuna.trial import TrialState
 from train import run
 
+TOTAL_TRIALS = 30
+SEED = 17 # Seeds: 17, 03, 20, 10
+MODEL = "yolov5n"
+DATASET = "VisDrone"
+
+#ulimit -n -a
 
 def objective(trial):
 
+    if DATASET == "VisDrone":
+        data = 'data/VisDrone.yaml'
+        sf_max = 15.32
+        min_overlap = 0.1065
+    else:
+        data = '../datasets/Football/data.yaml'
+        sf_max = 18.65
+        min_overlap = 0.0778
+
     # Set scale-factor range
-    sf = trial.suggest_float("scale_factor", 1.0, 11)
+    sf = trial.suggest_float("scale_factor", 1.1, sf_max) #7.32125, 8.21
 
     # run returns: results = (P, R, mAP@.5, mAP@.5-.95, val_loss(box, obj, cls))
     results = run(
-        data='../datasets/Football/data.yaml',  #  'data/VisDrone.yaml'
-        cfg='models/yolov3-tiny.yaml',
+        data=data,
+        cfg=f'models/{MODEL}.yaml',
         batch_size=16,
         imgsz=640,
         epochs=100,
         noautoanchor=True,
         noplots=True,
-        seed=20,    # Seeds: 17, 03, 20, 10
+        noval=True,
+        seed=SEED,
 
         # NEW KWARGS
         use_tiling=True,
         tile_size=640,
-        min_overlap=0.125,
-        max_tiles=5,
+        min_overlap=min_overlap,
+        max_tiles=6,
         scale_factor=sf,
     )
 
@@ -31,6 +47,14 @@ def objective(trial):
     R = results[1]
     mAP50 = results[2]
     mAP50_95 = results[3]
+
+    print("\n----------------------------------------------")
+    print("OPTIMIZER METRICS:\n")
+    print(f"P: {P}")
+    print(f"R: {R}")
+    print(f"mAP50: {mAP50}")
+    print(f"mAP50_95: {mAP50_95}")
+    print("----------------------------------------------\n")
 
     # Store extra metrics
     trial.set_user_attr("P", P)
@@ -41,8 +65,10 @@ def objective(trial):
     return mAP50_95
 
 
-study = optuna.create_study(direction="maximize",
-                            study_name="zoom_optimization_11sf_20trials_football_seed20_v3tiny",
+study = optuna.create_study(sampler=optuna.samplers.QMCSampler(seed=SEED),
+                            pruner=optuna.pruners.NopPruner(),
+                            direction="maximize",
+                            study_name=f"{DATASET}_{MODEL}_seed{SEED}",
                             storage="sqlite:///zoom_study.db",
                             load_if_exists=True,)
 
@@ -56,8 +82,6 @@ for trial in study.trials:
             values=None
         )
         print("INCOMPLETE TRIAL FOUND, SETTING AS FAILED")
-
-TOTAL_TRIALS = 20
 
 completed_trials = sum(
     1 for t in study.trials if t.state == TrialState.COMPLETE

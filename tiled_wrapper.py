@@ -36,9 +36,10 @@ class TiledDatasetWrapper(Dataset):
         if scale_factor == 1.0:
             tile_cfg = (1, 0)
         else:
-            for n in range(2, self.max_tiles):
+            for n in range(2, self.max_tiles + 1):
                 a = ((n / np.sqrt(self.scale_factor)) - 1) / (n - 1)
-                print(f"a: {a}")
+                #print(f"n: {n}")
+                #print(f"a: {a}")
                 if a >= self.min_overlap:
                     tile_cfg = (n, a)
                     break

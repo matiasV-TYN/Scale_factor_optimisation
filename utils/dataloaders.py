@@ -205,13 +205,13 @@ def tiled_collate_fn(batch):
 """
 
 def create_tiled_dataloader(path, imgsz, batch_size, augment=False,
-                            tile_size=None, min_overlap=0.2, scale_factor=1.0, mode='train',
+                            tile_size=None, min_overlap=0.2, max_tiles=5, scale_factor=1.0, mode='train',
                             hyp=None):
     dataset = LoadImagesAndLabels(path, imgsz, augment=augment)
 
     if tile_size is not None:
         dataset = TiledDatasetWrapper(dataset, tile_size=tile_size, scale_factor=scale_factor,
-                                      min_overlap=min_overlap, mode=mode, hyp=hyp)
+                                      min_overlap=min_overlap, max_tiles=max_tiles, mode=mode, hyp=hyp)
 
     #collate = tiled_collate_fn if mode == 'train' else LoadImagesAndLabels.collate_fn
 
@@ -601,7 +601,7 @@ class LoadImagesAndLabels(Dataset):
         nf, nm, ne, nc, n = cache.pop("results")  # found, missing, empty, corrupt, total
         if exists and LOCAL_RANK in {-1, 0}:
             d = f"Scanning {cache_path}... {nf} images, {nm + ne} backgrounds, {nc} corrupt"
-            tqdm(None, desc=prefix + d, total=n, initial=n, bar_format=TQDM_BAR_FORMAT)  # display cache results
+            tqdm(None, desc=prefix + d, total=n, initial=n)  # display cache results
             if cache["msgs"]:
                 LOGGER.info("\n".join(cache["msgs"]))  # display warnings
         assert nf > 0 or not augment, f"{prefix}No labels found in {cache_path}, can not start training. {HELP_URL}"

@@ -312,6 +312,7 @@ def train(hyp, opt, device, callbacks):  # hyp is path/to/hyp.yaml or hyp dictio
     augment=False,
     tile_size=opt.tile_size if opt.use_tiling else None,
     min_overlap=opt.min_overlap,
+    max_tiles=opt.max_tiles,
     scale_factor=opt.scale_factor,
     mode='train',
     hyp=opt.hyp,
@@ -346,6 +347,7 @@ def train(hyp, opt, device, callbacks):  # hyp is path/to/hyp.yaml or hyp dictio
         augment=False,
         tile_size=opt.tile_size if opt.use_tiling else None,
         min_overlap=opt.min_overlap,
+        max_tiles=opt.max_tiles,
         scale_factor=opt.scale_factor,
         mode='val',
         hyp=opt.hyp,
@@ -483,7 +485,7 @@ def train(hyp, opt, device, callbacks):  # hyp is path/to/hyp.yaml or hyp dictio
             callbacks.run("on_train_epoch_end", epoch=epoch)
             ema.update_attr(model, include=["yaml", "nc", "hyp", "names", "stride", "class_weights"])
             final_epoch = (epoch + 1 == epochs) or stopper.possible_stop
-            if (final_epoch or (epoch > 0 and epoch % 5 == 0)): #(not noval or final_epoch):  # Calculate mAP
+            if (not noval or final_epoch): #(final_epoch or (epoch > 0 and epoch % 5 == 0)):  # Calculate mAP
                 results, maps, _ = validate.run(
                     data_dict,
                     batch_size=batch_size,

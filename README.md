@@ -6,6 +6,7 @@ The Optuna study calls the main Ultralytics training loop with the following cha
   - A random image scaling is chosen from the scale-factor range set, and is used to randomly crop image patches with the given zoom.
   - The model is trained on these zoomed images.
   - Evaluation is carried out with a standard tiling procedure on the full images.
+  - Configure the anchor boxes for each model or enable the auto-anchor feature for better performance.
   - Anchor box dimensions are automatically scaled using the scale-factor. For more details: https://ieeexplore.ieee.org/document/11357884
 
 Warning: Default Ultralytics image augmentations might cause problems and interfere with the hyperparameter optimization pipeline. For example, the mosaic infrastructure in the original Ultralytics repo has been overwritten and reused for the tiling inferencing process. Enabling mosaic or other augmentations is not guranteed to work.
